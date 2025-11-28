@@ -15,7 +15,9 @@ void SandField::integrateHeight() {
 
             float h = G.h_s[G.idx(i,j)];
 
-            // Advection flux from left/right
+            // -----------------------------
+            // Horizontal flux (left / right)
+            // -----------------------------
             float fluxL = 0.0f;
             float fluxR = 0.0f;
 
@@ -28,19 +30,37 @@ void SandField::integrateHeight() {
             fluxL = (uL > 0 ? uL * hL : uL * h);
             fluxR = (uR > 0 ? uR * h  : uR * hR);
 
-            // Advection flux from bottom/top
+            // -----------------------------
+            // Vertical flux (bottom / top)
+            // -----------------------------
             float fluxB = 0.0f;
             float fluxT = 0.0f;
 
-            float vB = G.v_s[G.idx_v(i, j)];
-            float vT = G.v_s[G.idx_v(i, j+1)];
+            float vB = 0.0f;
+            float vT = 0.0f;
 
-            float hB = (j > 0)      ? G.h_s[G.idx(i, j-1)] : h;
-            float hT = (j < G.Ny-1) ? G.h_s[G.idx(i, j+1)] : h;
+            float hB = 0.0f;
+            float hT = 0.0f;
 
-            fluxB = (vB > 0 ? vB * hB : vB * h);
+            // TOP face: always inside domain
+            vT = G.v_s[G.idx_v(i, j+1)];
+            hT = (j < G.Ny-1) ? G.h_s[G.idx(i, j+1)] : h;
             fluxT = (vT > 0 ? vT * h  : vT * hT);
 
+            // BOTTOM face: need to enforce a "solid" ground
+            if (j == 0) {
+                // NO FLUX through bottom boundary
+                vB = 0.0f;
+                fluxB = 0.0f;
+            } else {
+                vB = G.v_s[G.idx_v(i, j)];
+                hB = G.h_s[G.idx(i, j-1)];
+                fluxB = (vB > 0 ? vB * hB : vB * h);
+            }
+
+            // -----------------------------
+            // Conservative height update
+            // -----------------------------
             float dh = -(dt / G.dx) * ((fluxR - fluxL) + (fluxT - fluxB));
 
             new_h[G.idx(i,j)] += dh;
@@ -49,9 +69,18 @@ void SandField::integrateHeight() {
         }
     }
 
+    // Just to be extra safe: clamp ground row non-negative
+    for (int i = 0; i < G.Nx; i++) {
+        if (new_h[G.idx(i,0)] < 0.0f)
+            new_h[G.idx(i,0)] = 0.0f;
+    }
+
     G.h_s = new_h;
 }
 
+// ------------------------
+// Velocity advection
+// ------------------------
 void SandField::advectVelocity()
 {
     Grid& G = *grid;
@@ -59,7 +88,7 @@ void SandField::advectVelocity()
     std::vector<float> new_u = G.u_s;
     std::vector<float> new_v = G.v_s;
 
-    // Advect u_s (face-centered)
+    // Advect u_s (face-centered, vertical faces)
     for (int j = 0; j < G.Ny; j++) {
         for (int i = 0; i < G.Nx+1; i++) {
 
@@ -67,19 +96,18 @@ void SandField::advectVelocity()
             float x = i * G.dx;
             float y = (j + 0.5f) * G.dx;
 
-            // Backtrace
-            float vx = 0.0f;
-            float vy = 0.0f;
-
             // Approximate velocity at face center
-            vx = G.u_s[G.idx_u(i,j)];
-            vy = 0.5f * (G.v_s[G.idx_v(std::max(i-1,0), j)] +
-                         G.v_s[G.idx_v(std::min(i,G.Nx-1), j)]);
+            float vx = G.u_s[G.idx_u(i,j)];
+            float vy = 0.5f * (
+                G.v_s[G.idx_v(std::max(i-1,0), j)] +
+                G.v_s[G.idx_v(std::min(i,G.Nx-1), j)]
+            );
 
+            // Backtrace
             float px = x - vx * dt;
             float py = y - vy * dt;
 
-            // Clamp
+            // Clamp to domain
             px = std::max(0.0f, std::min(px, (float)G.Nx * G.dx));
             py = std::max(0.0f, std::min(py, (float)G.Ny * G.dx));
 
@@ -91,20 +119,18 @@ void SandField::advectVelocity()
         }
     }
 
-    // Advect v_s (symmetrically)
+    // Advect v_s (face-centered, horizontal faces)
     for (int j = 0; j < G.Ny+1; j++) {
         for (int i = 0; i < G.Nx; i++) {
 
             float x = (i + 0.5f) * G.dx;
             float y = j * G.dx;
 
-            float vx = 0.0f;
-            float vy = 0.0f;
-
-            vx = 0.5f * (G.u_s[G.idx_u(i, std::max(j-1,0))] +
-                         G.u_s[G.idx_u(i, std::min(j,G.Ny-1))]);
-
-            vy = G.v_s[G.idx_v(i,j)];
+            float vx = 0.5f * (
+                G.u_s[G.idx_u(i, std::max(j-1,0))] +
+                G.u_s[G.idx_u(i, std::min(j,G.Ny-1))]
+            );
+            float vy = G.v_s[G.idx_v(i,j)];
 
             float px = x - vx * dt;
             float py = y - vy * dt;
@@ -119,18 +145,25 @@ void SandField::advectVelocity()
         }
     }
 
+    // Enforce ground: no downward vertical velocity at bottom faces
+    for (int i = 0; i < G.Nx; ++i) {
+        int id_bottom = G.idx_v(i, 0); // face between outside and first row
+        if (new_v[id_bottom] < 0.0f) {
+            new_v[id_bottom] = 0.0f;
+        }
+    }
+
     G.u_s = new_u;
     G.v_s = new_v;
 }
 
+// ------------------------
+// Deformation gradient evolution
+// ------------------------
 void SandField::integrateDeformationGradient()
 {
     Grid& G = *grid;
 
-    // Simple local update: F = F + dt * (grad v) * F
-    // We ignore advection of F for now to keep it stable & simple.
-
-    // Temporary copy
     std::vector<Mat2> newF = G.F_s;
 
     for (int j = 1; j < G.Ny - 1; ++j) {
@@ -139,32 +172,32 @@ void SandField::integrateDeformationGradient()
             int idx_c = G.idx(i, j);
 
             // Approximate velocity gradient at cell center
-            // du/dx: difference of u at left/right faces
+
+            // du/dx
             float uL = G.u_s[G.idx_u(i,   j)];
             float uR = G.u_s[G.idx_u(i+1, j)];
             float du_dx = (uR - uL) / G.dx;
 
-            // dv/dy: difference of v at bottom/top faces
+            // dv/dy
             float vB = G.v_s[G.idx_v(i,   j)];
             float vT = G.v_s[G.idx_v(i,   j+1)];
             float dv_dy = (vT - vB) / G.dx;
 
-            // du/dy and dv/dx (cross derivatives)
+            // du/dy
             float uB = G.u_s[G.idx_u(i,   j-1)];
             float uT = G.u_s[G.idx_u(i,   j+1)];
             float du_dy = (uT - uB) / (2.0f * G.dx);
 
+            // dv/dx
             float vL = G.v_s[G.idx_v(i-1, j)];
             float vR2= G.v_s[G.idx_v(i+1, j)];
             float dv_dx = (vR2 - vL) / (2.0f * G.dx);
 
-            // grad v as 2x2 matrix
             Mat2 gradV(du_dx, du_dy,
                        dv_dx, dv_dy);
 
             Mat2 F = G.F_s[idx_c];
 
-            // gradV * F
             Mat2 gradV_F(
                 gradV.m00 * F.m00 + gradV.m01 * F.m10,
                 gradV.m00 * F.m01 + gradV.m01 * F.m11,
@@ -179,6 +212,9 @@ void SandField::integrateDeformationGradient()
     G.F_s = newF;
 }
 
+// ------------------------
+// Internal elastic acceleration
+// ------------------------
 void SandField::computeInternalAcceleration(std::vector<float>& ax,
                                             std::vector<float>& ay)
 {
@@ -197,8 +233,8 @@ void SandField::computeInternalAcceleration(std::vector<float>& ax,
             Mat2 F = G.F_s[id];
 
             // Strain E = 0.5 (F + F^T) - I
-            float exx = 0.5f * (F.m00 + F.m00) - 1.0f; // = F.m00 - 1
-            float eyy = 0.5f * (F.m11 + F.m11) - 1.0f; // = F.m11 - 1
+            float exx = F.m00 - 1.0f;
+            float eyy = F.m11 - 1.0f;
             float exy = 0.5f * (F.m01 + F.m10);
 
             float traceE = exx + eyy;
@@ -209,8 +245,6 @@ void SandField::computeInternalAcceleration(std::vector<float>& ax,
             float sxy = 2.0f * mu_elastic * exy;
             float syx = sxy;
 
-            // Depth-integrated terms: hs * σ
-            // Compute spatial derivatives with central differences
             auto hs_sigma_xx = [&](int ii, int jj) {
                 int id2 = G.idx(ii, jj);
                 float hs2 = G.h_s[id2];
@@ -261,7 +295,6 @@ void SandField::integrateVelocity() {
     for (int j = 0; j < G.Ny; j++) {
         for (int i = 0; i < G.Nx+1; i++) {
 
-            // Sample internal ax by averaging neighboring cells
             float ax_face = 0.0f;
             if (i == 0) {
                 ax_face = ax[G.idx(0, j)];
@@ -290,11 +323,18 @@ void SandField::integrateVelocity() {
 
             // Add gravity + internal acceleration
             G.v_s[G.idx_v(i,j)] += (-g + ay_face) * dt;
+
+            // Enforce ground: no downward vertical velocity
+            if (j == 0 && G.v_s[G.idx_v(i,j)] < 0.0f) {
+                G.v_s[G.idx_v(i,j)] = 0.0f;
+            }
         }
     }
 }
 
-
+// ------------------------
+// Friction on ground
+// ------------------------
 void SandField::applyFriction()
 {
     Grid& G = *grid;
@@ -313,6 +353,8 @@ void SandField::applyFriction()
             float frictionAcc = mu_friction * normalForce / (rho_s * hs + 1e-6f);
 
             float& u = G.u_s[G.idx_u(i,j)];
+            if (u == 0.0f) continue;
+
             float sign = (u > 0 ? 1.0f : -1.0f);
             float friction = -sign * frictionAcc * dt;
 
@@ -324,15 +366,13 @@ void SandField::applyFriction()
     }
 }
 
-
-
 // ------------------------
 // 3. Master step
 // ------------------------
 void SandField::step() {
-    advectVelocity();
-    integrateHeight();
-    integrateVelocity();
-    integrateDeformationGradient();
-    applyFriction();
+    advectVelocity();              // move velocities with flow
+    integrateHeight();             // conservative height update
+    integrateVelocity();           // gravity + internal elastic forces
+    integrateDeformationGradient();// update F from ∇v
+    applyFriction();               // ground friction in x
 }

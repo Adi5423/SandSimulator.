@@ -1,6 +1,7 @@
 #include <iostream>
 #include <thread>
 #include <chrono>
+#include <cmath>
 #include "Grid.hpp"
 #include "SandField.hpp"
 
@@ -57,7 +58,7 @@ int main()
 
     // REAL-TIME LOOP (runs forever)
     int frame = 0;
-    while (frame < 390)
+    while (frame < 450)
     {
         sand.step();
 
