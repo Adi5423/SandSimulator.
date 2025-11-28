@@ -1,3 +1,0 @@
-[submodule "CPP_tests/vendor/glfw"]
-	path = CPP_tests/vendor/glfw
-	url = https://github.com/glfw/glfw.git
