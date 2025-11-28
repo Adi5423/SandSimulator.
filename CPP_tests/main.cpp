@@ -16,6 +16,9 @@ const int CELL = 32;
 Grid grid(GRID_W, GRID_H);
 std::vector<Particle*> particles;
 
+bool systemSettling = false;
+int particlesToSpawn = 0;
+
 // -------------------------------------------------------------
 // Shaders
 // -------------------------------------------------------------
@@ -80,19 +83,35 @@ void initQuad(){
 // SPAWN
 // -------------------------------------------------------------
 void spawnParticles() {
-    if ((rand()%100) < 20){
-        int count = 1 + rand()%3;
-        for (int i=0;i<count;i++){
-            int x = rand()%GRID_W;
-            int y = 0;
-            if (!grid.cells[y][x]){
-                Particle* p = new Particle(x,y);
-                grid.cells[y][x] = p;
-                particles.push_back(p);
-            }
+
+    // If particles are falling — do NOT spawn new ones
+    if (systemSettling) return;
+
+    // If nothing spawned yet — choose 4–8 particles to spawn next
+    if (particlesToSpawn == 0) {
+        particlesToSpawn = 4 + rand() % 5;  // 4–8 particles
+    }
+
+    // Spawn 1 particle per frame only
+    if (particlesToSpawn > 0) {
+
+        int x = rand() % GRID_W;
+        int y = 0;
+
+        if (!grid.cells[y][x]) {
+            Particle* p = new Particle(x, y);
+            grid.cells[y][x] = p;
+            particles.push_back(p);
+            particlesToSpawn--;
+        }
+
+        // Once we spawned everything — mark as falling mode
+        if (particlesToSpawn == 0) {
+            systemSettling = true;
         }
     }
 }
+
 
 // -------------------------------------------------------------
 // PYTHON LOGIC EXACTLY
@@ -174,6 +193,14 @@ void drawScene(Shader& shader){
     }
 }
 
+bool allStopped(){
+    for (auto* p : particles){
+        if (p->falling) return false;
+    }
+    return true;
+}
+
+
 int main(){
     srand(time(0));
 
@@ -190,10 +217,17 @@ int main(){
     while (!glfwWindowShouldClose(win)){
         spawnParticles();
         updateParticles();
+        // When everything stops — allow next batch of particles
+        if (systemSettling && allStopped()) {
+            systemSettling = false;
+        }
+
         drawScene(shader);
 
         glfwSwapBuffers(win);
         glfwPollEvents();
+        glfwWaitEventsTimeout(0.05);   // slow down falling (50 ms)
+
     }
 
     glfwTerminate();
